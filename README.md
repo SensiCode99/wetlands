@@ -1,3 +1,7 @@
+![Wetlands](assets/banner.svg)
+
+**▶ [Play free](https://games.sensicode99.com/wetlands/)** · 📱 Mobile ready · [MIT License](LICENSE) · [All SensiCode99 games](https://games.sensicode99.com)
+
 # Wetlands
 
 An original 3D marsh quest: you are a little glowing wisp in a misty
