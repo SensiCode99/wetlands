@@ -55259,6 +55259,10 @@ const dragonflies = [];
    carried spores at each (fly through its light-ring) to light it. */
 const LANTERN_NEED = 25;
 const lanterns = [];
+/* V4: the five lanterns + the Bloomheart form one Elder Grove. The
+   marsh is endless, so when a drift is won the NEXT grove kindles a
+   few hundred units deeper in — placeGrove() moves the whole site. */
+const grove = { x: 0, z: 0 };
 const lanternDim = new THREE.Color(0x51756c);
 const lanternGold = new THREE.Color(0xffc46a);
 (function buildLanterns() {
@@ -55319,7 +55323,7 @@ const lanternGold = new THREE.Color(0xffc46a);
     scene.add(grp);
     const streak = addGroundGlow(x, z, 0xffc46a, capR, 0.10);
     lanterns.push({
-      grp: grp, x: x, z: z, topY: h, banked: 0, lit: false, glintT: 0,
+      grp: grp, x: x, z: z, la: sp[0], lr: sp[1], topY: h, banked: 0, lit: false, glintT: 0,
       gillMat: gillMat, glow: glow, orbMat: orbMat, ringMat: ringMat, beamMat: beamMat, streak: streak
     });
   });
@@ -55364,8 +55368,24 @@ const bloomheart = (function buildBloomheart() {
   grp.position.y = groundH(0, 0) - 0.4;
   scene.add(grp);
   const streak = addGroundGlow(0, 0, 0xff9fd8, capR, 0.10);
-  return { grp: grp, cap: cap, capMat: capMat, gillMat: gillMat, glow: glow, topY: h, capR: capR, capH: capH, burstT: 0, streak: streak };
+  return { grp: grp, cap: cap, capMat: capMat, gillMat: gillMat, glow: glow, topY: h, capR: capR, capH: capH, burstT: 0, streak: streak, x: 0, z: 0 };
 })();
+
+/* ---- place the whole Elder Grove (lanterns ring + Bloomheart) ---- */
+function placeGrove(gx, gz, rot) {
+  grove.x = gx; grove.z = gz;
+  for (let i = 0; i < lanterns.length; i++) {
+    const l = lanterns[i];
+    const a = l.la + rot;
+    l.x = gx + Math.cos(a) * l.lr;
+    l.z = gz + Math.sin(a) * l.lr;
+    l.grp.position.set(l.x, groundH(l.x, l.z) - 0.25, l.z);
+    placeGroundGlow(l.streak, l.x, l.z, 3.4);
+  }
+  bloomheart.grp.position.set(gx, groundH(gx, gz) - 0.4, gz);
+  bloomheart.x = gx; bloomheart.z = gz;
+  placeGroundGlow(bloomheart.streak, gx, gz, bloomheart.capR);
+}
 
 /* ---- the Light Pulse ring (one reusable expanding ring) ---- */
 const pulseRing = (function buildPulseRing() {
@@ -56331,7 +56351,7 @@ function applyUpgrade(n) {
 function startFinale() {
   victory = true;
   finaleT = 7;
-  rainOrigin = { x: 0, z: 0, capR: 8.5, topY: 12.6 };
+  rainOrigin = { x: grove.x, z: grove.z, capR: 8.5, topY: 12.6 };
   AU.fanfare();
   showPop('✦ THE BLOOMHEART WAKES ✦', '#ffe9a8');
   toast('ALL FIVE LANTERNS LIT — THE MARSH GLOWS AGAIN', 4200);
@@ -56424,7 +56444,7 @@ function updateQuest(dt, t) {
     bloomheart.burstT -= dt;
     if (bloomheart.burstT <= 0) {
       bloomheart.burstT = 0.4;
-      spawnBurst(rand(-4, 4), bloomheart.topY + 2, rand(-4, 4), pick([0xffc46a, 0xff9fd8, 0x7dfce8]), 10, 3.4, 1.4, 1.6, false);
+      spawnBurst(grove.x + rand(-4, 4), bloomheart.topY + 2, grove.z + rand(-4, 4), pick([0xffc46a, 0xff9fd8, 0x7dfce8]), 10, 3.4, 1.4, 1.6, false);
     }
   }
   /* the pulse ring expands and fades */
@@ -56461,7 +56481,7 @@ function updatePlayer(dt, t) {
   let tz = (fz * iz + rz * ix) * speed;
   if (finaleT > 0) {
     /* the wisp drifts home to the Bloomheart to watch it wake */
-    const hx = 0 - playerPos.x, hz = 7 - playerPos.z;
+    const hx = grove.x - playerPos.x, hz = (grove.z + 7) - playerPos.z;
     const hd = Math.hypot(hx, hz);
     if (hd > 0.5) { tx = hx / hd * 4.5; tz = hz / hd * 4.5; }
     else { tx = 0; tz = 0; }
@@ -56526,9 +56546,9 @@ function updatePlayer(dt, t) {
 function updateCamera(dt, t) {
   if (finaleT > 0) {
     camYaw += dt * 0.22;
-    camTargetPos.set(Math.sin(camYaw) * 17, 7.5, Math.cos(camYaw) * 17);
+    camTargetPos.set(grove.x + Math.sin(camYaw) * 17, 7.5, grove.z + Math.cos(camYaw) * 17);
     camera.position.lerp(camTargetPos, 1 - Math.exp(-3 * dt));
-    camera.lookAt(0, 8.5, 0);
+    camera.lookAt(grove.x, 8.5, grove.z);
     updateMoonShadow();
     return;
   }
@@ -56628,6 +56648,7 @@ function startGame() {
   showPop('LIGHT THE FIVE LANTERNS 🕯', '#ffe9a8');
 }
 function resetRun() {
+  const wonLast = victory;
   score = 0; comboMult = 1; comboTimer = 0;
   carried = 0; lanternsLit = 0;
   pickupR2 = 2.6; glideSpeed = 7; dashSpeed = 15; comboWindow = 2.5;
@@ -56639,11 +56660,22 @@ function resetRun() {
   if (bloomM) { endBloomVisual(bloomM); bloomM.gillMat.color.copy(bloomM.baseGill); bloomM.cap.scale.set(bloomM.capR, bloomM.capH, bloomM.capR); bloomM.bloomT = 0; bloomM.bloomK = 0; bloomM = null; }
   rainOrigin = null;
   for (let i = 0; i < lanterns.length; i++) { lanterns[i].banked = 0; lanterns[i].lit = false; lanterns[i].glintT = 0; }
+  /* V4: a won drift kindles the next Elder Grove deeper in the
+     endless marsh — the lanterns and the Bloomheart re-root a few
+     hundred units away, and the new drift starts at its edge. A lost
+     drift retries the same grove. */
+  if (wonLast) {
+    const ga = rand(0, TAU), gd = rand(260, 340);
+    placeGrove(grove.x + Math.cos(ga) * gd, grove.z + Math.sin(ga) * gd, rand(0, TAU));
+    toast('🌲 A NEW ELDER GROVE KINDLES DEEPER IN THE MARSH', 3800);
+  }
   updateQuestHUD();
   $('carryVal').textContent = 'CARRIED ✦ 0';
   $('btnPulse').classList.remove('cool');
   $('btnDash').classList.remove('cool');
-  playerPos.set(0, 1.1, 10);
+  playerPos.set(grove.x, 1.1, grove.z + 10);
+  /* re-seed the live spores around the (possibly new) grove */
+  for (let i = 0; i < spores.length; i++) if (spores[i].active) placeSpore(spores[i]);
   playerVel.set(0, 0, 0);
   trailHist.length = 0;
   $('scoreVal').textContent = '0';
@@ -56809,6 +56841,21 @@ window.__WET = {
   },
   groundH: groundH,
   surfY: surfY,
+  /* V4 endless hooks */
+  get grovePos() { return { x: grove.x, z: grove.z }; },
+  get stream() {
+    return {
+      tiles: tiles.map(function (t) { return { tx: t.tx, tz: t.tz }; }),
+      props: streamProps.length,
+      recycled: streamRecycled
+    };
+  },
+  get fireflies() {
+    return fireflies.map(function (f) { return { x: f.grp.position.x, z: f.grp.position.z, o: f.glow.material.opacity }; });
+  },
+  get sporePods() {
+    return spores.slice(0, 8).map(function (s) { return { spin: s.spin.rotation.y, kids: s.mesh.children.length, active: s.active }; });
+  },
   spawnRipple: spawnRipple,
   rippleVisible() { return ripples.filter(function (r) { return r.m.visible; }).length; }
 };
