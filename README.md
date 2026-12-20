@@ -7,7 +7,9 @@
 An original 3D marsh quest: you are a little glowing wisp in a misty
 mushroom marsh at night, and the marsh is going dark. Gather
 glowspores, carry them to the five Elder Lanterns, and bank 25 in
-each to bring the light back — all in one three-minute drift.
+each to bring the light back — all in one three-minute drift. The
+marsh itself is **endless**: there is no edge and no wall, the world
+streams around you as far as you care to drift.
 
 Single HTML file, no build step, no dependencies to install.
 
@@ -39,6 +41,17 @@ while they do. You are the wisp. You carry the light.
   of music, and a **time bonus** (5 points per second to spare) on
   your score. Run out of time first and the marsh sleeps… for now.
   Your score counts either way.
+- **The endless marsh** — the world has no boundary. Terrain,
+  water, sky and every scattered thing (mushrooms, pines, reeds,
+  lily pads, rocks, mist…) stream around you in a ring as you
+  travel, so a drift can run forever. The five lanterns and the
+  Bloomheart form one **Elder Grove**; win a drift and the next
+  grove kindles a few hundred units deeper in the marsh, and
+  **Drift Again** starts you at its edge. Lose, and you retry the
+  same grove. The things you pick up changed too: glowspores are
+  now little **spore pods** — a glowing core with three seed motes
+  orbiting it — and the fireflies are real critters that wander
+  and blink over the water.
 - **Gifts of the lanterns** — each lantern you light grants an
   upgrade, announced on screen: **1 · Wider Glow** (pickup radius
   +40%), **2 · Swift Drift** (glide speed +20%), **3 · Long Echo**
@@ -100,6 +113,21 @@ Music/sound preference is remembered between visits.
 
 ## Tech notes
 
+- **Endless streaming (V4)** — the floor is a 3×3 grid of recycled
+  heightfield tiles (120 units each): crossing into a new tile
+  re-carves the tiles left behind from the same analytic `groundH`,
+  so the ground never ends and never repeats. The water sheets and
+  the sky ride along under/over the wisp with world-locked texture
+  offsets. Everything scattered registers as a streaming prop: a
+  slow pass re-seats anything left behind into a seeded ring around
+  the wisp, with per-kind placement rules (pads only in pools,
+  reeds and cattails only in the shallows, tufts only on banks,
+  horizon silhouettes only on the fog line). Critters re-centre
+  their wanderings the same way, ambient motes wrap in a box around
+  the wisp, and collectible spores re-seed nearby — no new objects
+  are allocated as the world streams; the same pooled cast is
+  re-dressed forever. New in the dressing: drowned pines (tiered
+  canopy cones, some with glow tips) and bare snags.
 - Low-poly 3D (Three.js, embedded) with ACES tone mapping, a moon
   light with a player-following 2048px shadow map (only the mushrooms
   and the Mirelord cast), exponential teal fog, a gradient sky dome,
@@ -141,6 +169,24 @@ Music/sound preference is remembered between visits.
   games.
 
 ## Status
+
+**V4 — the endless marsh.** Rich's playtest notes, verbatim: the map
+"doesn't go very far and it stops you", it "looks plain", and the
+floating dots should "actually be something else, like an object".
+So: the bounded disc and its invisible wall are gone — the marsh
+streams forever (tiles, water, sky, and ~600 registered props with
+seeded placement rules); the dressing got much denser, with two new
+tree kinds (drowned pines, bare snags) joining the mushrooms, reeds,
+cattails, pads, rocks, logs, tufts, puddles and mist; glowspores are
+now spinning **spore pods** and the fireflies are real wandering,
+blinking critters instead of points. The quest loop is unchanged —
+carry, bank 25, light five, wake the Bloomheart — with one design
+call: the lanterns + Bloomheart are a single **Elder Grove**, and
+each victory kindles the next grove deeper in the marsh (Drift Again
+starts there; a loss retries the same grove). Headless suite:
+`node --experimental-vm-modules test-headless.js` — boot, a long
+sustained-drift streaming soak, object-animation checks, the full
+lantern loop, the win path and the grove relocation.
 
 **Final polish (release build)** — a models-and-water pass over V3,
 no gameplay changes. The critters got their timing fixed up:
