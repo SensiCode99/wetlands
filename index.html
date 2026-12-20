@@ -54003,6 +54003,10 @@ function rockGeo(seed) {
 const rockGeos = [rockGeo(3.1), rockGeo(7.7), rockGeo(12.3)];
 
 /* ---- sky dome, moon, stars ---- */
+/* V4: the whole sky rides in one group that follows the wisp, so the
+   heavens never end either */
+const skyGroup = new THREE.Group();
+scene.add(skyGroup);
 (function sky() {
   const c = document.createElement('canvas'); c.width = 64; c.height = 512;
   const g = c.getContext('2d');
@@ -54017,16 +54021,16 @@ const rockGeos = [rockGeo(3.1), rockGeo(7.7), rockGeo(12.3)];
   domeTex.colorSpace = THREE.SRGBColorSpace;
   const dome = new THREE.Mesh(new THREE.SphereGeometry(430, 28, 14),
     new THREE.MeshBasicMaterial({ map: domeTex, side: THREE.BackSide, fog: false }));
-  scene.add(dome);
+  skyGroup.add(dome);
   const moon = new THREE.Mesh(new THREE.CircleGeometry(17, 40),
     new THREE.MeshBasicMaterial({ color: 0xeafcff, fog: false }));
   moon.position.set(150, 150, -330);
   moon.lookAt(0, 0, 0);
-  scene.add(moon);
+  skyGroup.add(moon);
   const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexWhite, color: 0x9fd8e8, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
   halo.scale.set(160, 160, 1);
   halo.position.copy(moon.position);
-  scene.add(halo);
+  skyGroup.add(halo);
   const n = 340, pos = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
     const a = rand(0, TAU), e = rand(0.12, 1.4), r = 390;
@@ -54036,7 +54040,7 @@ const rockGeos = [rockGeo(3.1), rockGeo(7.7), rockGeo(12.3)];
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  scene.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xcfeef5, size: 1.5, sizeAttenuation: false, transparent: true, opacity: 0.65, fog: false, depthWrite: false })));
+  skyGroup.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xcfeef5, size: 1.5, sizeAttenuation: false, transparent: true, opacity: 0.65, fog: false, depthWrite: false })));
 })();
 
 /* ============================ the marsh floor ============================
@@ -54097,27 +54101,70 @@ function makeMudTexture() {
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
+/* ---- V4: the floor is a 3x3 grid of recycled heightfield tiles.
+   Each tile is 120 units across. When the wisp crosses into a new
+   tile, the tiles that fell behind jump ahead and re-carve their
+   vertices from groundH — the floor never ends and never repeats.
+   Vertex budget is close to the old single 264-unit sheet, and only
+   one tile re-carves per crossing, so mobile holds up. ---- */
+const TILE = 120, TILE_SEG = IS_TOUCH ? 40 : 54;
+const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
 let terrainMesh = null;
-(function buildTerrain() {
-  const geo = new THREE.PlaneGeometry(264, 264, 150, 150);
-  geo.rotateX(-Math.PI / 2);
-  const pos = geo.attributes.position;
-  const colors = new Float32Array(pos.count * 3);
-  const col = new THREE.Color();
+const tiles = [];
+let curTileX = 0, curTileZ = 0;
+const _fillCol = new THREE.Color();
+function fillTile(tile, tx, tz) {
+  tile.tx = tx; tile.tz = tz;
+  const cx = tx * TILE, cz = tz * TILE;
+  tile.mesh.position.set(cx, 0, cz);
+  const pos = tile.mesh.geometry.attributes.position;
+  const colAttr = tile.mesh.geometry.attributes.color;
   for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), z = pos.getZ(i);
-    const h = groundH(x, z);
+    const wx = cx + pos.getX(i), wz = cz + pos.getZ(i);
+    const h = groundH(wx, wz);
     pos.setY(i, h);
-    terrainColor(h, col);
-    const v = 0.93 + 0.07 * Math.sin(x * 1.31 + z * 0.77) * Math.sin(x * 0.53 - z * 1.13);
-    colors[i * 3] = col.r * v; colors[i * 3 + 1] = col.g * v; colors[i * 3 + 2] = col.b * v;
+    terrainColor(h, _fillCol);
+    const v = 0.93 + 0.07 * Math.sin(wx * 1.31 + wz * 0.77) * Math.sin(wx * 0.53 - wz * 1.13);
+    colAttr.setXYZ(i, _fillCol.r * v, _fillCol.g * v, _fillCol.b * v);
   }
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geo.computeVertexNormals();
-  terrainMesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: makeMudTexture(), vertexColors: true, roughness: 1, metalness: 0 }));
-  terrainMesh.receiveShadow = true;
-  scene.add(terrainMesh);
+  pos.needsUpdate = true;
+  colAttr.needsUpdate = true;
+  tile.mesh.geometry.computeVertexNormals();
+}
+(function buildTiles() {
+  const mud = makeMudTexture();
+  mud.repeat.set(12, 12); /* ~same texel density as the old 26-over-264 sheet */
+  terrainMat.map = mud;
+  for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+    const geo = new THREE.PlaneGeometry(TILE, TILE, TILE_SEG, TILE_SEG);
+    geo.rotateX(-Math.PI / 2);
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 3), 3));
+    const mesh = new THREE.Mesh(geo, terrainMat);
+    mesh.receiveShadow = true;
+    scene.add(mesh);
+    const tile = { mesh: mesh, tx: 999, tz: 999 };
+    tiles.push(tile);
+    fillTile(tile, dx, dz);
+  }
+  terrainMesh = tiles[4].mesh;
 })();
+function updateTiles() {
+  const tx = Math.floor(playerPos.x / TILE), tz = Math.floor(playerPos.z / TILE);
+  if (tx === curTileX && tz === curTileZ) return;
+  curTileX = tx; curTileZ = tz;
+  const free = [];
+  for (let i = 0; i < tiles.length; i++) {
+    const t = tiles[i];
+    if (Math.abs(t.tx - tx) > 1 || Math.abs(t.tz - tz) > 1) free.push(t);
+  }
+  let fi = 0;
+  for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+    const gx = tx + dx, gz = tz + dz;
+    let have = false;
+    for (let i = 0; i < tiles.length; i++) if (tiles[i].tx === gx && tiles[i].tz === gz) { have = true; break; }
+    if (!have && fi < free.length) fillTile(free[fi++], gx, gz);
+  }
+}
 
 /* ---- reflection streak texture: bright at the cap end, long fade ---- */
 function makeStreakTexture() {
@@ -54168,6 +54215,7 @@ function addGroundGlow(x, z, colorHex, capR, baseOpacity) {
 let waterTex1, waterTex2;
 const waterGlints = [];
 let glitterMat = null;
+let waterMesh1 = null, waterMesh2 = null, waterBed = null, glitterMesh = null;
 (function water() {
   waterTex1 = makeNoiseTexture('#10333d', ['rgba(38,96,110,0.20)', 'rgba(8,26,34,0.22)', 'rgba(64,140,150,0.13)'], 1000);
   waterTex1.repeat.set(16, 16);
@@ -54176,6 +54224,7 @@ let glitterMat = null;
   m.rotation.x = -Math.PI / 2;
   m.receiveShadow = true;
   scene.add(m);
+  waterMesh1 = m;
   waterTex2 = makeNoiseTexture('#000000', ['rgba(90,190,200,0.16)', 'rgba(40,110,130,0.12)'], 700);
   waterTex2.repeat.set(29, 29);
   const m2 = new THREE.Mesh(new THREE.CircleGeometry(WORLD_R + 170, 48),
@@ -54183,11 +54232,13 @@ let glitterMat = null;
   m2.rotation.x = -Math.PI / 2;
   m2.position.y = 0.03;
   scene.add(m2);
+  waterMesh2 = m2;
   const bed = new THREE.Mesh(new THREE.CircleGeometry(WORLD_R + 170, 48),
     new THREE.MeshBasicMaterial({ color: 0x04161c }));
   bed.rotation.x = -Math.PI / 2;
   bed.position.y = -1.6;
   scene.add(bed);
+  waterBed = bed;
   /* the moon's glitter path: one long soft streak laid toward the moon */
   const gt = streakTex.clone();
   gt.wrapS = gt.wrapT = THREE.RepeatWrapping;
@@ -54199,6 +54250,7 @@ let glitterMat = null;
   glitter.rotation.z = -0.92;
   glitter.position.set(16, 0.05, -12);
   scene.add(glitter);
+  glitterMesh = glitter;
   for (let i = 0; i < 44; i++) {
     const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexWhite, color: 0x9fe8ff, transparent: true, opacity: 0.08, blending: THREE.AdditiveBlending, depthWrite: false }));
     const sc = rand(1.4, 3.6);
@@ -54210,13 +54262,27 @@ let glitterMat = null;
   }
 })();
 function updateWater(t, dt) {
-  waterTex1.offset.x = (t * 0.0035) % 1;
-  waterTex1.offset.y = (t * 0.0022) % 1;
-  waterTex2.offset.x = (-t * 0.005) % 1;
-  waterTex2.offset.y = (t * 0.0038) % 1;
+  /* V4: the water sheets ride along under the wisp, and their texture
+     offsets counter-scroll by exactly the distance travelled, so the
+     surface stays world-locked — it flows, but it never slides. */
+  const px = playerPos.x, pz = playerPos.z;
+  if (waterMesh1) {
+    waterMesh1.position.x = px; waterMesh1.position.z = pz;
+    waterMesh2.position.x = px; waterMesh2.position.z = pz;
+    waterBed.position.x = px; waterBed.position.z = pz;
+    glitterMesh.position.set(px + 16, 0.05, pz - 12);
+  }
+  waterTex1.offset.x = (t * 0.0035 - px / 33.75) % 1;
+  waterTex1.offset.y = (t * 0.0022 + pz / 33.75) % 1;
+  waterTex2.offset.x = (-t * 0.005 - px / 18.62) % 1;
+  waterTex2.offset.y = (t * 0.0038 + pz / 18.62) % 1;
   if (glitterMat) glitterMat.opacity = 0.055 + 0.03 * (0.5 + 0.5 * Math.sin(t * 0.7));
   for (let i = 0; i < waterGlints.length; i++) {
     const gl = waterGlints[i];
+    /* glints wrap in a 190-unit box around the wisp */
+    const sx = gl.s.position.x - px, sz = gl.s.position.z - pz;
+    if (sx > 95) gl.s.position.x -= 190; else if (sx < -95) gl.s.position.x += 190;
+    if (sz > 95) gl.s.position.z -= 190; else if (sz < -95) gl.s.position.z += 190;
     gl.s.material.opacity = gl.base * (0.55 + 0.45 * Math.sin(t * 0.9 + gl.ph));
   }
 }
@@ -56314,6 +56380,8 @@ function animate() {
     wisp.position.y = playerPos.y;
     updateTrail(dt);
   }
+  skyGroup.position.set(playerPos.x, 0, playerPos.z);
+  updateTiles();
   updateQuest(dt, t);
   updateCamera(dt, t);
   updateSpores(dt, t);
