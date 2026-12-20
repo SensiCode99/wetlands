@@ -56110,11 +56110,9 @@ function updatePlayer(dt, t) {
   playerVel.z = lerp(playerVel.z, tz, k);
   playerPos.x += playerVel.x * dt;
   playerPos.z += playerVel.z * dt;
-  const d = Math.hypot(playerPos.x, playerPos.z);
-  if (d > WORLD_R - 3) {
-    playerPos.x *= (WORLD_R - 3) / d;
-    playerPos.z *= (WORLD_R - 3) / d;
-  }
+  /* V4: no edge, no invisible wall — the floor, water, sky and every
+     scattered thing stream around the wisp (updateTiles /
+     updateStreaming), so a drift can run as far as it likes. */
   playerPos.y = 1.1 + Math.sin(t * 1.7) * 0.14;
   wispRippleT -= dt;
   if (wispRippleT <= 0) { wispRippleT = 0.38; spawnRipple(playerPos.x, playerPos.z, 1.15, 0.5); }
