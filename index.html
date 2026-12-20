@@ -54166,6 +54166,48 @@ function updateTiles() {
   }
 }
 
+/* ============================ endless streaming ============================
+   V4: everything scattered in the marsh registers a prop here. A slow
+   pass (4x a second) measures each prop's distance from the wisp;
+   anything left behind is re-scattered into a ring around the wisp,
+   placed by a seeded rng so the marsh feels grown, not tiled. A prop
+   may carry a placement RULE (pads only in pools, reeds only in the
+   shallows, tufts only on banks) and an optional HOLD (never move
+   this right now — e.g. the mushroom that is currently blooming).
+   place(rng, x, z) may return the prop's true position when it does
+   not land exactly on the offered point (horizon silhouettes). */
+const STREAM_CULL = 125;
+const streamProps = [];
+let streamTimer = 0, streamSeed = 987654321, streamRecycled = 0;
+function regProp(x, z, rule, place, hold) {
+  const p = { x: x, z: z, rule: rule || null, place: place, hold: hold || null };
+  streamProps.push(p);
+  return p;
+}
+function updateStreaming(dt) {
+  streamTimer -= dt;
+  if (streamTimer > 0) return;
+  streamTimer = 0.25;
+  const px = playerPos.x, pz = playerPos.z;
+  for (let i = 0; i < streamProps.length; i++) {
+    const p = streamProps[i];
+    const dx = p.x - px, dz = p.z - pz;
+    if (dx * dx + dz * dz < STREAM_CULL * STREAM_CULL) continue;
+    if (p.hold && p.hold()) continue;
+    streamSeed = (streamSeed * 1103515245 + 12345) & 0x7fffffff;
+    const rng = mulberry32(streamSeed + i * 131);
+    for (let tries = 0; tries < 12; tries++) {
+      const a = rng() * TAU, r = 78 + Math.sqrt(rng()) * 40;
+      const nx = px + Math.cos(a) * r, nz = pz + Math.sin(a) * r;
+      if (p.rule && !p.rule(nx, nz)) continue;
+      const res = p.place(rng, nx, nz);
+      if (res) { p.x = res.x; p.z = res.z; } else { p.x = nx; p.z = nz; }
+      streamRecycled++;
+      break;
+    }
+  }
+}
+
 /* ---- reflection streak texture: bright at the cap end, long fade ---- */
 function makeStreakTexture() {
   const c = document.createElement('canvas'); c.width = 128; c.height = 256;
@@ -54209,6 +54251,22 @@ function addGroundGlow(x, z, colorHex, capR, baseOpacity) {
   }
   scene.add(m);
   return { m: m, base: baseOpacity, inPool: inPool };
+}
+/* move an existing ground glow to a new spot (its owner streamed to a
+   new home, or the whole Elder Grove kindled somewhere new) */
+function placeGroundGlow(entry, x, z, capR) {
+  const h = groundH(x, z);
+  const inPool = h < -0.04;
+  entry.inPool = inPool;
+  entry.m.material.map = inPool ? streakTex : glowTexSoft;
+  if (inPool) {
+    entry.m.rotation.z = -0.92;
+    entry.m.scale.set(capR * 0.95, capR * 2.6, 1);
+    entry.m.position.set(x + 0.795 * capR * 0.75, 0.055, z - 0.606 * capR * 0.75);
+  } else {
+    entry.m.scale.set(capR * 1.7, capR * 1.7, 1);
+    entry.m.position.set(x, h + 0.05, z);
+  }
 }
 
 /* ---- marsh water: two scrolling noise layers + glints + glitter path ---- */
@@ -54509,6 +54567,15 @@ const capStreaks = [];
     const m = mushrooms[i];
     const g = addGroundGlow(m.x, m.z, m.baseGill.getHex(), m.capR, 0.15);
     capStreaks.push({ glow: g, m: m });
+    m.streakRef = g;
+    /* V4: mushrooms stream — one left behind re-roots in the ring
+       around the wisp, streak and all; the blooming one stays put */
+    regProp(m.x, m.z, null, function (rng, nx, nz) {
+      m.x = nx; m.z = nz;
+      m.grp.position.set(nx, groundH(nx, nz) - 0.35, nz);
+      m.grp.rotation.y = rng() * TAU;
+      placeGroundGlow(g, nx, nz, m.capR);
+    }, function () { return bloomM === m && m.bloomK > 0; });
   }
 })();
 /* distant giant silhouettes ringing the world */
@@ -54530,6 +54597,13 @@ const capStreaks = [];
     const a = (i / 16) * TAU + rand(-0.15, 0.15), r = rand(128, 190);
     grp.position.set(Math.cos(a) * r, 0, Math.sin(a) * r);
     scene.add(grp);
+    /* V4: silhouettes stream along the horizon ring around the wisp */
+    regProp(grp.position.x, grp.position.z, null, function (rng) {
+      const sa = rng() * TAU, sr = 135 + rng() * 55;
+      const sx = playerPos.x + Math.cos(sa) * sr, sz = playerPos.z + Math.sin(sa) * sr;
+      grp.position.set(sx, 0, sz);
+      return { x: sx, z: sz };
+    });
   }
 })();
 
@@ -54560,11 +54634,27 @@ const capStreaks = [];
   }
   pads.instanceMatrix.needsUpdate = true;
   scene.add(pads);
+  /* V4: pads stream pool-to-pool; any flower riding a pad follows it */
+  const flowersByPad = {};
+  padSpots.forEach(function (p, i) {
+    regProp(p.x, p.z, function (nx, nz) { return groundH(nx, nz) < -0.1; }, function (rng, nx, nz) {
+      p.x = nx; p.z = nz;
+      dummy.position.set(nx, 0.045, nz);
+      dummy.rotation.set(-Math.PI / 2, 0, rng() * TAU);
+      dummy.scale.set(p.s, p.s, p.s);
+      dummy.updateMatrix();
+      pads.setMatrixAt(i, dummy.matrix);
+      pads.instanceMatrix.needsUpdate = true;
+      const fls = flowersByPad[i];
+      if (fls) for (let fi = 0; fi < fls.length; fi++) fls[fi].fl.position.set(nx + fls[fi].ox, 0.06, nz + fls[fi].oz);
+    });
+  });
   /* a few pads carry a small glowing flower */
   const petalMat = new THREE.MeshBasicMaterial({ color: 0xffc8e8 });
   const petalGeo = new THREE.SphereGeometry(0.1, 6, 6);
   for (let i = 0; i < 10; i++) {
-    const spot = padSpots[randi(0, padSpots.length - 1)];
+    const spotIdx = randi(0, padSpots.length - 1);
+    const spot = padSpots[spotIdx];
     const fl = new THREE.Group();
     for (let p = 0; p < 5; p++) {
       const petal = new THREE.Mesh(petalGeo, petalMat);
@@ -54577,6 +54667,7 @@ const capStreaks = [];
     gl.position.y = 0.12;
     fl.position.set(spot.x + rand(-0.3, 0.3), 0.06, spot.z + rand(-0.3, 0.3));
     scene.add(fl);
+    (flowersByPad[spotIdx] = flowersByPad[spotIdx] || []).push({ fl: fl, ox: fl.position.x - spot.x, oz: fl.position.z - spot.z });
   }
 })();
 
@@ -54636,16 +54727,20 @@ let reedShader = null;
     const tip = new THREE.Mesh(tipGeo, tipMat);
     tip.position.set(p.x, p.y + p.h + 0.06, p.z);
     scene.add(tip);
+    if (!p.tips) p.tips = [];
+    p.tips.push(tip);
   }
   /* cattails: a taller stem with a soft brown capsule head */
   const catN = 36;
   const catStems = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.03, 0.045, 1, 5), reedMat, catN);
   const catHeads = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.09, 0.5, 3, 8),
     new THREE.MeshStandardMaterial({ color: 0x6a4a2a, roughness: 0.9 }), catN);
+  const catData = [];
   for (let ci = 0; ci < catN; ci++) {
     const p = placements[randi(0, placements.length - 1)];
     const ch = rand(2.3, 3.2);
-    dummy.position.set(p.x + rand(-0.4, 0.4), p.y + ch / 2, p.z + rand(-0.4, 0.4));
+    const cx = p.x + rand(-0.4, 0.4), cz = p.z + rand(-0.4, 0.4);
+    dummy.position.set(cx, p.y + ch / 2, cz);
     dummy.rotation.set(rand(-0.06, 0.06), 0, rand(-0.06, 0.06));
     dummy.scale.set(1, ch, 1);
     dummy.updateMatrix();
@@ -54654,11 +54749,43 @@ let reedShader = null;
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     catHeads.setMatrixAt(ci, dummy.matrix);
+    catData.push({ x: cx, z: cz, y: p.y, ch: ch });
   }
   catStems.instanceMatrix.needsUpdate = true;
   catHeads.instanceMatrix.needsUpdate = true;
   scene.add(catStems);
   scene.add(catHeads);
+  /* V4: reed blades and cattails stream through the shallows — a
+     blade's glow tips ride along when it re-roots */
+  const shallowRule = function (nx, nz) { const h = groundH(nx, nz); return h >= -0.45 && h <= 0.5; };
+  placements.forEach(function (p, i) {
+    regProp(p.x, p.z, shallowRule, function (rng, nx, nz) {
+      p.x = nx; p.z = nz; p.y = groundH(nx, nz) - 0.12;
+      dummy.position.set(nx, p.y, nz);
+      dummy.rotation.set(p.tiltX, p.rot, p.tiltZ);
+      dummy.scale.set(1, p.h, 1);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+      inst.instanceMatrix.needsUpdate = true;
+      if (p.tips) for (let ti = 0; ti < p.tips.length; ti++) p.tips[ti].position.set(nx, p.y + p.h + 0.06, nz);
+    });
+  });
+  catData.forEach(function (cd, ci) {
+    regProp(cd.x, cd.z, shallowRule, function (rng, nx, nz) {
+      cd.x = nx; cd.z = nz; cd.y = groundH(nx, nz) - 0.12;
+      dummy.position.set(nx, cd.y + cd.ch / 2, nz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, cd.ch, 1);
+      dummy.updateMatrix();
+      catStems.setMatrixAt(ci, dummy.matrix);
+      dummy.position.y = cd.y + cd.ch + 0.25;
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      catHeads.setMatrixAt(ci, dummy.matrix);
+      catStems.instanceMatrix.needsUpdate = true;
+      catHeads.instanceMatrix.needsUpdate = true;
+    });
+  });
 })();
 function updateReeds(t) {
   if (reedShader) reedShader.uniforms.uTime.value = t;
@@ -54724,6 +54851,9 @@ const mists = [];
     s.position.set(mx, clamp(mh + 1.5, 0.55, 3.4), mz);
     scene.add(s);
     mists.push({ s: s, ph: rand(0, TAU), drift: rand(0.008, 0.02), baseO: s.material.opacity });
+    regProp(mx, mz, null, function (rng, nx, nz) {
+      s.position.set(nx, clamp(groundH(nx, nz) + 1.5, 0.55, 3.4), nz);
+    });
   }
 })();
 function updateMist(t) {
@@ -54731,8 +54861,9 @@ function updateMist(t) {
     const m = mists[i];
     m.s.position.x += Math.sin(t * 0.05 + m.ph) * m.drift;
     m.s.position.z += Math.cos(t * 0.04 + m.ph) * m.drift;
-    const d = Math.hypot(m.s.position.x, m.s.position.z);
-    if (d > 118) { m.s.position.x *= 0.3; m.s.position.z *= 0.3; }
+    /* V4: mist fades by distance from the wisp, not from a world edge
+       (there isn't one); the streamer re-seats far mist on its own */
+    const d = Math.hypot(m.s.position.x - playerPos.x, m.s.position.z - playerPos.z);
     const edgeFade = d > 100 ? Math.max(0, 1 - (d - 100) / 18) : 1;
     m.s.material.opacity = m.baseO * (0.75 + 0.25 * Math.sin(t * 0.13 + m.ph)) * edgeFade;
   }
@@ -54751,6 +54882,10 @@ function updateMist(t) {
     rock.position.set(rx, groundH(rx, rz) + sc * 0.08, rz);
     rock.rotation.y = rand(0, TAU);
     scene.add(rock);
+    regProp(rx, rz, null, function (rng, nx, nz) {
+      rock.position.set(nx, groundH(nx, nz) + sc * 0.08, nz);
+      rock.rotation.y = rng() * TAU;
+    });
   }
 })();
 
@@ -54780,25 +54915,40 @@ const algaeMats = [];
       const lh = groundH(lx, lz);
       if ((lh > 0.12 && lh < 0.55) || tries === 39) break;
     }
+    /* V4: log + moss + shelves live in one group so the whole fallen
+       tree can stream to a new bank as a single prop */
+    const logGrp = new THREE.Group();
+    const baseH = groundH(lx, lz);
+    const parts = [];
     const log = new THREE.Mesh(geo, logMat);
     log.rotation.set(Math.PI / 2, 0, rand(0, TAU));
-    log.position.set(lx, groundH(lx, lz) + 0.28, lz);
+    log.position.set(0, baseH + 0.28, 0);
     log.castShadow = true;
-    scene.add(log);
+    logGrp.add(log);
+    parts.push({ m: log, dy: 0.28 });
     for (let mi = 0; mi < 3; mi++) {
       const moss = new THREE.Mesh(pick(rockGeos), mossMat);
       const ms = rand(0.5, 0.95);
       moss.scale.set(ms * 1.5, ms * 0.32, ms);
-      moss.position.set(lx + rand(-len / 3, len / 3), groundH(lx, lz) + 0.62, lz + rand(-0.3, 0.3));
-      scene.add(moss);
+      moss.position.set(rand(-len / 3, len / 3), baseH + 0.62, rand(-0.3, 0.3));
+      logGrp.add(moss);
+      parts.push({ m: moss, dy: 0.62 });
     }
     for (let si = 0; si < 2; si++) {
       const shelf = new THREE.Mesh(capGeoShelf, mossMat);
       const ss = rand(0.4, 0.6);
       shelf.scale.set(ss, ss * 0.5, ss);
-      shelf.position.set(lx + rand(-len / 3, len / 3), groundH(lx, lz) + 0.35, lz + rand(0.4, 0.6));
-      scene.add(shelf);
+      shelf.position.set(rand(-len / 3, len / 3), baseH + 0.35, rand(0.4, 0.6));
+      logGrp.add(shelf);
+      parts.push({ m: shelf, dy: 0.35 });
     }
+    logGrp.position.set(lx, 0, lz);
+    scene.add(logGrp);
+    regProp(lx, lz, function (x, z) { const h = groundH(x, z); return h > 0.05 && h < 0.6; }, function (rng, nx, nz) {
+      const nb = groundH(nx, nz);
+      logGrp.position.set(nx, 0, nz);
+      for (let pi = 0; pi < parts.length; pi++) parts[pi].m.position.y = nb + parts[pi].dy;
+    });
   }
   /* settled spore-dust: emissive speckle discs glowing near the caps */
   const dustTex = (function () {
@@ -54825,6 +54975,9 @@ const algaeMats = [];
     disc.rotation.z = rand(0, TAU);
     disc.position.set(dx, surfY(dx, dz) + 0.045, dz);
     scene.add(disc);
+    regProp(dx, dz, null, function (rng, nx, nz) {
+      disc.position.set(nx, surfY(nx, nz) + 0.045, nz);
+    });
   }
   /* mirror puddles resting on the high banks */
   const pudMat = new THREE.MeshPhongMaterial({ color: 0x8fb8c4, specular: 0xeafcff, shininess: 140, transparent: true, opacity: 0.75 });
@@ -54840,6 +54993,9 @@ const algaeMats = [];
     pud.position.set(x, h + 0.03, z);
     pud.scale.set(1, rand(0.6, 0.85), 1);
     scene.add(pud);
+    regProp(x, z, function (nx, nz) { const nh = groundH(nx, nz); return nh > 0.12 && nh < 0.5; }, function (rng, nx, nz) {
+      pud.position.set(nx, groundH(nx, nz) + 0.03, nz);
+    });
     pudPlaced++;
   }
   /* grass tufts on the banks (instanced, chubby little cones) */
@@ -54862,6 +55018,16 @@ const algaeMats = [];
     dummy.scale.set(rand(1.2, 2.0), rand(0.5, 1.05), rand(1.2, 2.0));
     dummy.updateMatrix();
     tufts.setMatrixAt(i, dummy.matrix);
+    /* V4: every tuft streams — banks everywhere stay grassy */
+    regProp(p.x, p.z, function (nx, nz) { const nh = groundH(nx, nz); return nh > 0.03 && nh < 0.85; }, function (rng, nx, nz) {
+      p.x = nx; p.z = nz; p.h = groundH(nx, nz);
+      dummy.position.set(nx, p.h - 0.05, nz);
+      dummy.rotation.set(rng() * 0.32 - 0.16, rng() * TAU, rng() * 0.32 - 0.16);
+      dummy.scale.set(1.2 + rng() * 0.8, 0.5 + rng() * 0.55, 1.2 + rng() * 0.8);
+      dummy.updateMatrix();
+      tufts.setMatrixAt(i, dummy.matrix);
+      tufts.instanceMatrix.needsUpdate = true;
+    });
   });
   tufts.instanceMatrix.needsUpdate = true;
   scene.add(tufts);
@@ -54883,6 +55049,13 @@ const algaeMats = [];
     algaeMats.push({ m: mm, cx: ax, cz: az, ph: rand(0, TAU), sp: rand(0.008, 0.02), rot: rand(-0.02, 0.02) });
   }
 })();
+/* V4: algae mats stream — their drift anchor re-seats in a new pool */
+algaeMats.forEach(function (am) {
+  regProp(am.cx, am.cz, function (nx, nz) { return groundH(nx, nz) < -0.25; }, function (rng, nx, nz) {
+    am.cx = nx; am.cz = nz;
+    am.m.position.set(nx, 0.035, nz);
+  });
+});
 
 /* ---- glowing algae patches breathing on the water ---- */
 const algaePatches = [];
@@ -54902,6 +55075,9 @@ const algaePatches = [];
     m.scale.set(rand(2, 5), rand(1.4, 3), 1);
     scene.add(m);
     algaePatches.push({ m: m, base: rand(0.07, 0.15), ph: rand(0, TAU) });
+    regProp(ax, az, function (nx, nz) { return groundH(nx, nz) < -0.12; }, function (rng, nx, nz) {
+      m.position.set(nx, 0.045, nz);
+    });
   }
 })();
 
@@ -54921,6 +55097,9 @@ const bubbles = [];
     m.position.set(bx, 0.06, bz);
     scene.add(m);
     bubbles.push({ m: m, ph: rand(0, 10), sp: rand(0.1, 0.2) });
+    regProp(bx, bz, function (nx, nz) { return groundH(nx, nz) < -0.18; }, function (rng, nx, nz) {
+      m.position.set(nx, 0.06, nz);
+    });
   }
 })();
 
@@ -55087,8 +55266,9 @@ const SPORE_COLORS = [0x7dffce, 0x6ee7ff, 0xc99aff, 0xa8ffb0];
 const spores = [];
 function placeSpore(s, x, z) {
   if (x === undefined) {
-    const a = rand(0, TAU), r = rand(6, WORLD_R - 6);
-    x = Math.cos(a) * r; z = Math.sin(a) * r;
+    /* V4: fresh spores seed in a ring around the wisp, wherever it is */
+    const a = rand(0, TAU), r = 6 + Math.pow(Math.random(), 0.85) * 80;
+    x = playerPos.x + Math.cos(a) * r; z = playerPos.z + Math.sin(a) * r;
   }
   s.x = x; s.z = z; s.y = 1.05;
   s.pull = false;
@@ -55118,6 +55298,9 @@ function updateSpores(dt, t) {
       if (s.timer <= 0 && running) placeSpore(s);
       continue;
     }
+    /* V4: a spore left far behind quietly re-seeds near the wisp */
+    const fdx = s.x - playerPos.x, fdz = s.z - playerPos.z;
+    if (fdx * fdx + fdz * fdz > 16900) { placeSpore(s); continue; }
     if (s.pull) {
       const pdx = playerPos.x - s.x, pdz = playerPos.z - s.z;
       const pd = Math.hypot(pdx, pdz);
@@ -55309,7 +55492,12 @@ const pods = [];
     const px = Math.cos(a) * r, pz = Math.sin(a) * r;
     grp.position.set(px, surfY(px, pz) + 0.55, pz);
     scene.add(grp);
-    pods.push({ grp: grp, mat: mat, active: true, timer: 0, ph: rand(0, TAU) });
+    const pod = { grp: grp, mat: mat, active: true, timer: 0, ph: rand(0, TAU) };
+    pods.push(pod);
+    /* V4: glowpods stream with the marsh */
+    regProp(px, pz, null, function (rng, nx, nz) {
+      grp.position.set(nx, surfY(nx, nz) + 0.55, nz);
+    }, function () { return !pod.active; });
   }
 })();
 function popPod(p) {
@@ -55332,8 +55520,8 @@ function updatePods(dt, t) {
     if (!p.active) {
       p.timer -= dt;
       if (p.timer <= 0) {
-        const a = rand(0, TAU), r = rand(9, WORLD_R - 12);
-        const px = Math.cos(a) * r, pz = Math.sin(a) * r;
+        const a = rand(0, TAU), r = rand(10, 85);
+        const px = playerPos.x + Math.cos(a) * r, pz = playerPos.z + Math.sin(a) * r;
         p.grp.position.set(px, surfY(px, pz) + 0.55, pz);
         p.grp.visible = true;
         p.active = true;
@@ -55443,12 +55631,21 @@ function striderStep(s, leg) {
 function updateStriders(dt, t) {
   for (let i = 0; i < striders.length; i++) {
     const s = striders[i];
+    /* V4: a strider left far behind rejoins the marsh near the wisp */
+    const pdx = s.root.position.x - playerPos.x, pdz = s.root.position.z - playerPos.z;
+    if (pdx * pdx + pdz * pdz > 16900) {
+      const a = rand(0, TAU), r = rand(40, 70);
+      s.root.position.x = playerPos.x + Math.cos(a) * r;
+      s.root.position.z = playerPos.z + Math.sin(a) * r;
+      s.tx = s.root.position.x; s.tz = s.root.position.z;
+    }
     s.retarget -= dt;
     const dx = s.tx - s.root.position.x, dz = s.tz - s.root.position.z;
     const dist = Math.hypot(dx, dz);
     if (dist < 3 || s.retarget <= 0) {
-      const a = rand(0, TAU), r = rand(10, 86);
-      s.tx = Math.cos(a) * r; s.tz = Math.sin(a) * r;
+      /* wander targets are relative now — the marsh has no centre */
+      s.tx = s.root.position.x + rand(-55, 55);
+      s.tz = s.root.position.z + rand(-55, 55);
       s.retarget = rand(14, 24);
     }
     const want = Math.atan2(dx, dz);
@@ -55527,6 +55724,17 @@ function updateWings(dt, t) {
   for (let i = 0; i < wings.length; i++) {
     const w = wings[i];
     const pos = w.root.position;
+    /* V4: a gloomwing whose circle is left behind re-circles near the wisp */
+    const cdx = w.cx - playerPos.x, cdz = w.cz - playerPos.z;
+    if (cdx * cdx + cdz * cdz > 16900) {
+      const a = rand(0, TAU), r = rand(30, 55);
+      w.cx = playerPos.x + Math.cos(a) * r;
+      w.cz = playerPos.z + Math.sin(a) * r;
+      if (w.mode !== 'swoop') {
+        w.mode = 'circle';
+        pos.set(w.cx + Math.cos(w.ang) * w.r, w.h, w.cz + Math.sin(w.ang) * w.r);
+      }
+    }
     let flapSpeed = 7, flapAmp = 0.62;
     if (w.mode === 'circle') {
       w.ang += w.angSpd * dt;
@@ -55691,6 +55899,15 @@ function mirelordStep(leg) {
 }
 function updateMirelord(dt, t) {
   const m = mirelord;
+  /* V4: the Mirelord's slow circuit drifts after the wisp, so the old
+     giant is never truly left behind */
+  const mdx = playerPos.x - m.cx, mdz = playerPos.z - m.cz;
+  const md = Math.hypot(mdx, mdz);
+  if (md > 85) {
+    const step = Math.min(md - 85, dt * 6);
+    m.cx += mdx / md * step;
+    m.cz += mdz / md * step;
+  }
   m.ang += m.angSpd * dt;
   const nx = m.cx + Math.cos(m.ang) * m.r, nz = m.cz + Math.sin(m.ang) * m.r;
   const dx = nx - m.root.position.x, dz = nz - m.root.position.z;
@@ -56010,6 +56227,13 @@ function updateQuest(dt, t) {
   }
   for (let i = 0; i < dragonflies.length; i++) {
     const d = dragonflies[i];
+    /* V4: dragonfly haunts drift along with the wisp */
+    const ddx = d.cx - playerPos.x, ddz = d.cz - playerPos.z;
+    if (ddx * ddx + ddz * ddz > 14400) {
+      const a = rand(0, TAU), r = rand(15, 45);
+      d.cx = playerPos.x + Math.cos(a) * r;
+      d.cz = playerPos.z + Math.sin(a) * r;
+    }
     const ang = t * d.sp + d.ph;
     d.grp.position.set(
       d.cx + Math.cos(ang) * d.r,
@@ -56380,6 +56604,7 @@ function animate() {
   }
   skyGroup.position.set(playerPos.x, 0, playerPos.z);
   updateTiles();
+  updateStreaming(dt);
   updateQuest(dt, t);
   updateCamera(dt, t);
   updateSpores(dt, t);
