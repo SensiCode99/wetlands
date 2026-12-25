@@ -172,9 +172,7 @@ Music/sound preference is remembered between visits.
 
 ## Status
 
-**V4 — the endless marsh.** Rich's playtest notes, verbatim: the map
-"doesn't go very far and it stops you", it "looks plain", and the
-floating dots should "actually be something else, like an object".
+**V4 — the endless marsh.** Playtest feedback on V3: the map felt small with a hard stop, the dressing looked plain, and the floating dots needed to read as real objects.
 So: the bounded disc and its invisible wall are gone — the marsh
 streams forever (tiles, water, sky, and ~600 registered props with
 seeded placement rules); the dressing got much denser, with two new
