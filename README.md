@@ -88,7 +88,9 @@ while they do. You are the wisp. You carry the light.
 
 **Desktop**
 
-- **Glide:** WASD or Arrow Keys (camera-relative)
+- **Glide:** WASD or ↑/↓ Arrow Keys (camera-relative)
+- **Turn camera:** Q / E or ←/→ Arrow Keys — smooth keyboard turning
+  in both directions (dragging the mouse orbits the camera too)
 - **Glow Dash:** Shift — a short burst of speed with a light-trail
   streak and a small FOV kick, 2-second cooldown
 - **Light Pulse:** Space — pulls nearby spores to you and flashes
