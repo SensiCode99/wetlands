@@ -165,7 +165,7 @@
   <h1 id="gameTitle">WETLANDS</h1>
   <p id="pitch">The marsh is going dark — and it has no edge. You are a little wisp — gather drifting glowspores, carry them to the five Elder Lanterns, and bank 25 in each to bring the light back. Light all five before the drift ends and wake the Bloomheart. Every victory kindles a new Elder Grove deeper in the endless marsh. 🍄✨</p>
   <div id="controls">
-    <div class="ctl"><b>✨ Glide &amp; Glow Dash</b><br>WASD / Arrows — drift (camera-relative)<br><b>Shift</b> — Glow Dash (2s cooldown) · <b>Drag</b> — orbit camera</div>
+    <div class="ctl"><b>✨ Glide &amp; Glow Dash</b><br>WASD / ↑↓ — drift (camera-relative) · <b>Q/E</b> or <b>←/→</b> — turn camera<br><b>Shift</b> — Glow Dash (2s cooldown) · <b>Drag</b> — orbit camera</div>
     <div class="ctl"><b>✦ Light Pulse</b><br><b>Space</b> — a ring of light pulls every spore<br>within reach to you, and flashes the Elder<br>Lanterns so you can find them. 8s recharge.</div>
     <div class="ctl"><b>🕯 The Quest</b><br>Gather spores (watch your CARRIED count),<br>then fly through an Elder Lantern's ring to<br>bank 25 and light it. Each lantern lit grants a gift.</div>
     <div class="ctl"><b>🔥 Combo</b><br>Chain pickups within 2.5s to raise your combo<br>×1 → ×8 — banked deposits pay × your combo.<br>A Gloomwing hit resets it. No dying — it's chill.</div>
@@ -56466,8 +56466,8 @@ function updatePlayer(dt, t) {
   let ix = 0, iz = 0;
   if (keys.KeyW || keys.ArrowUp) iz += 1;
   if (keys.KeyS || keys.ArrowDown) iz -= 1;
-  if (keys.KeyA || keys.ArrowLeft) ix -= 1;
-  if (keys.KeyD || keys.ArrowRight) ix += 1;
+  if (keys.KeyA) ix -= 1;
+  if (keys.KeyD) ix += 1;
   ix += joyVec.x;
   iz += -joyVec.y;
   if (touchDash) { touchDash = false; tryDash(); }
@@ -56545,6 +56545,15 @@ function updatePlayer(dt, t) {
   updateTrail(dt);
 }
 function updateCamera(dt, t) {
+  /* keyboard turning: Q / E and the Left / Right arrow keys swing the
+     camera smoothly in both directions (drag-orbit still works too).
+     Left / Right arrows used to strafe; A / D still do. */
+  if (finaleT <= 0) {
+    let turn = 0;
+    if (keys.KeyQ || keys.ArrowLeft) turn += 1;
+    if (keys.KeyE || keys.ArrowRight) turn -= 1;
+    if (turn) camYaw += turn * 1.9 * dt;
+  }
   if (finaleT > 0) {
     camYaw += dt * 0.22;
     camTargetPos.set(grove.x + Math.sin(camYaw) * 17, 7.5, grove.z + Math.cos(camYaw) * 17);
